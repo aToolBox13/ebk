@@ -1,0 +1,1 @@
+REVOKE EXECUTE ON FUNCTION public.touch_pending_orders_updated_at() FROM PUBLIC, authenticated, anon;

@@ -1,0 +1,1 @@
+REVOKE EXECUTE ON FUNCTION public.broadcast_trade_to_leagues() FROM PUBLIC, anon, authenticated;

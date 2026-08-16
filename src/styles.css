@@ -1,0 +1,142 @@
+@import "tailwindcss" source(none);
+@source "../src";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* EBK Trading — premium black market-app theme */
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-gold: var(--gold);
+  --color-gold-soft: var(--gold-soft);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --font-display: "Plus Jakarta Sans", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+:root, .dark {
+  --radius: 0.75rem;
+  --background: oklch(0.085 0 0);
+  --foreground: oklch(0.98 0 0);
+  --surface: oklch(0.145 0 0);
+  --surface-2: oklch(0.205 0 0);
+  --card: oklch(0.13 0 0);
+  --card-foreground: oklch(0.98 0 0);
+  --popover: oklch(0.15 0 0);
+  --popover-foreground: oklch(0.98 0 0);
+  --primary: oklch(0.795 0.165 75);
+  --primary-foreground: oklch(0.12 0 0);
+  --gold: oklch(0.795 0.165 75);
+  --gold-soft: oklch(0.795 0.165 75 / 0.16);
+  --logo-gold-hi: #ffd36a;
+  --logo-gold: #ffb03a;
+  --logo-gold-low: #c77b04;
+  --secondary: oklch(0.19 0 0);
+  --secondary-foreground: oklch(0.98 0 0);
+  --muted: oklch(0.2 0 0);
+  --muted-foreground: oklch(0.68 0 0);
+  --accent: oklch(0.25 0 0);
+  --accent-foreground: oklch(0.98 0 0);
+  --destructive: oklch(0.64 0.22 25);
+  --destructive-foreground: oklch(0.98 0 0);
+  --success: oklch(0.72 0.18 150);
+  --success-foreground: oklch(0.12 0 0);
+  --border: oklch(1 0 0 / 0.1);
+  --input: oklch(1 0 0 / 0.1);
+  --ring: oklch(0.795 0.165 75 / 0.55);
+}
+
+html { color-scheme: dark; }
+
+@layer base {
+  * { border-color: var(--color-border); }
+  body {
+    background: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-display);
+    -webkit-font-smoothing: antialiased;
+    min-height: 100dvh;
+  }
+  h1, h2, h3 { letter-spacing: 0; }
+}
+
+@layer utilities {
+  .text-gold { color: var(--gold); }
+  .bg-gold { background-color: var(--gold); }
+  .border-gold { border-color: var(--gold); }
+  .ring-gold { --tw-ring-color: var(--gold); }
+  .glass {
+    background: linear-gradient(180deg, oklch(1 0 0 / 0.04), oklch(1 0 0 / 0.02));
+    backdrop-filter: blur(12px);
+    border: 1px solid oklch(1 0 0 / 0.06);
+  }
+  .gold-glow { box-shadow: 0 0 28px -12px oklch(0.795 0.165 75 / 0.6); }
+  .ticker-up { color: oklch(0.78 0.17 152); }
+  .ticker-down { color: oklch(0.7 0.22 22); }
+  .gradient-text {
+    background: linear-gradient(135deg, oklch(0.96 0 0), oklch(0.795 0.165 75));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+  .heat-bg {
+    background-image: linear-gradient(120deg,
+      oklch(0.42 0.19 25),
+      oklch(0.58 0.24 30),
+      oklch(0.72 0.22 55),
+      oklch(0.62 0.24 35),
+      oklch(0.4 0.21 20));
+    background-size: 300% 300%;
+    animation: heat-shift 4s ease-in-out infinite, heat-pulse 2.2s ease-in-out infinite;
+  }
+  .heat-bg-compact {
+    background-image: linear-gradient(120deg,
+      oklch(0.5 0.22 28),
+      oklch(0.7 0.22 45),
+      oklch(0.5 0.22 28));
+    background-size: 250% 250%;
+    animation: heat-shift 3s ease-in-out infinite;
+  }
+}
+@keyframes heat-shift {
+  0%   { background-position: 0% 50%; }
+  50%  { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+@keyframes heat-pulse {
+  0%, 100% { box-shadow: 0 0 24px -6px oklch(0.65 0.24 30 / 0.7), inset 0 0 24px oklch(0.5 0.22 30 / 0.35); }
+  50%      { box-shadow: 0 0 40px -4px oklch(0.72 0.24 45 / 0.9), inset 0 0 32px oklch(0.6 0.24 40 / 0.55); }
+}
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: oklch(1 0 0 / 0.08); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: oklch(1 0 0 / 0.15); }

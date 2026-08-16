@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">EBK</string>
+    <string name="title_activity_main">EBK</string>
+    <string name="package_name">com.ykb.app</string>
+    <string name="custom_url_scheme">com.ykb.app</string>
+</resources>

@@ -1,0 +1,10 @@
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.leagues TO authenticated;
+GRANT ALL ON public.leagues TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.league_members TO authenticated;
+GRANT ALL ON public.league_members TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.league_messages TO authenticated;
+GRANT ALL ON public.league_messages TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.user_blocks TO authenticated;
+GRANT ALL ON public.user_blocks TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.message_reports TO authenticated;
+GRANT ALL ON public.message_reports TO service_role;

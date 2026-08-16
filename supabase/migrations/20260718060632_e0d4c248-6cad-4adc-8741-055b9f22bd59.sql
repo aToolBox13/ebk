@@ -1,0 +1,1 @@
+CREATE POLICY "Creators can delete league" ON public.leagues FOR DELETE USING (auth.uid() = creator_id);
