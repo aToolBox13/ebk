@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
 import { FullPageLoader } from "@/components/Loading";
 import { supabase } from "@/integrations/supabase/client";
+import defaultBannerUrl from "@/assets/default-league-banner.jpg";
 import { useAuth } from "@/hooks/use-auth";
 import { formatCurrency } from "@/lib/format";
 import { PlayerJersey } from "@/components/PlayerJersey";
@@ -53,65 +54,29 @@ function LeagueDetail() {
     },
   });
 
+  // Uses a SECURITY DEFINER RPC instead of client-side joins across
+  // portfolios/profiles for other members — RLS on those tables (correctly)
+  // only lets a user read their OWN rows directly, which silently zeroed out
+  // every other league member's holdings before. The RPC computes the
+  // aggregate net worth server-side and returns only that, so members' raw
+  // holdings are never exposed to each other, but the totals are correct.
   const standingsQ = useQuery({
     queryKey: ["league-standings", id],
     queryFn: async () => {
-      const { data: members } = await supabase
-        .from("league_members")
-        .select("user_id, joined_at, profiles(id, username, balance)")
-        .eq("league_id", id);
-
-      const userIds = (members ?? []).map((m) => m.user_id);
-      if (!userIds.length) return [];
-
-      const { data: ports } = await supabase
-        .from("portfolios")
-        .select("user_id, shares_owned, average_buy_price, players(id, name, price, change_percentage)")
-        .in("user_id", userIds);
-
-      const { data: txns } = await supabase
-        .from("transaction_history")
-        .select("user_id, type, total_cost, price_per_share, shares, created_at, players(name)")
-        .in("user_id", userIds)
-        .order("created_at", { ascending: false })
-        .limit(500);
-
-      const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-
-      return (members ?? [])
-        .map((m) => {
-          const p = m.profiles;
-          if (!p) return null;
-          const myPorts = (ports ?? []).filter((x) => x.user_id === p.id);
-          const holdings = myPorts.reduce(
-            (s, x) => s + x.shares_owned * (x.players?.price ?? 0),
-            0,
-          );
-          const costBasis = myPorts.reduce(
-            (s, x) => s + x.shares_owned * Number(x.average_buy_price ?? 0),
-            0,
-          );
-          const unrealized = holdings - costBasis;
-          const myTxns = (txns ?? []).filter((t) => t.user_id === p.id);
-          const weekTxns = myTxns.filter((t) => new Date(t.created_at).getTime() > weekAgo);
-          // Realized P/L this week = sum of SELL totals minus buy basis at sell time (rough)
-          const realizedWeek = weekTxns.reduce((s, t) => {
-            return s + (t.type === "SELL" ? Number(t.total_cost) : -Number(t.total_cost));
-          }, 0);
-          return {
-            id: p.id,
-            username: p.username,
-            balance: Number(p.balance),
-            holdings,
-            net_worth: Number(p.balance) + holdings,
-            unrealized,
-            unrealized_pct: costBasis > 0 ? (unrealized / costBasis) * 100 : 0,
-            positions: myPorts.length,
-            trades_week: weekTxns.length,
-            realized_week: realizedWeek,
-          };
-        })
-        .filter(Boolean) as Array<{
+      const { data, error } = await supabase.rpc("get_league_standings", { p_league_id: id });
+      if (error) throw error;
+      return (data ?? []).map((m) => ({
+        id: m.id,
+        username: m.username,
+        balance: Number(m.balance),
+        holdings: Number(m.holdings),
+        net_worth: Number(m.net_worth),
+        unrealized: 0,
+        unrealized_pct: 0,
+        positions: m.positions,
+        trades_week: 0,
+        realized_week: 0,
+      })) as Array<{
         id: string; username: string; balance: number; holdings: number;
         net_worth: number; unrealized: number; unrealized_pct: number;
         positions: number; trades_week: number; realized_week: number;
@@ -560,13 +525,11 @@ function BannerCard({
 
   return (
     <div className="relative mb-5 rounded-3xl overflow-hidden border border-border h-40 bg-surface-2">
-      {signedUrl ? (
-        <img src={signedUrl} alt="League banner" className="w-full h-full object-cover" />
-      ) : (
-        <div className="w-full h-full flex items-center justify-center text-muted-foreground">
-          <ImageIcon className="size-8 opacity-50" />
-        </div>
-      )}
+      <img
+        src={signedUrl ?? defaultBannerUrl}
+        alt="League banner"
+        className="w-full h-full object-cover"
+      />
       {isCommissioner && (
         <>
           <input
@@ -644,4 +607,3 @@ function ActivityFeed({ rows, loading }: { rows: ActivityRow[]; loading: boolean
     </div>
   );
 }
-

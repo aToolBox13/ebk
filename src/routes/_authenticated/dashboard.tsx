@@ -15,7 +15,7 @@ import { useDailyOpens } from "@/hooks/use-daily-opens";
 import { formatCurrency, formatPct } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/dashboard")({
-  head: () => ({ meta: [{ title: "Dashboard · EBK" }] }),
+  head: () => ({ meta: [{ title: "Dashboard · YKB" }] }),
   component: Dashboard,
 });
 
@@ -108,10 +108,20 @@ function Dashboard() {
   // every user, going back to whenever a player's price tracking began)
   // leak into a brand-new account's chart, showing history from before the
   // account even existed.
+  // Clamp EVERY range to the account's actual creation date, not just Max.
+  // Without this, "1W"/"1M" always start at (now - 7/30 days) regardless of
+  // when the account was made — so a brand-new account shows a chart that
+  // starts before the account existed at all, rendering as a long flat
+  // segment (nothing happened yet) followed by a sudden spike once real
+  // activity begins. Clamping the naive range start forward to account
+  // creation (when creation is more recent) fixes this for every range.
   const historyStartMs = useMemo(() => {
-    if (range !== "Max") return rangeStartMs(range);
     const created = profileQ.data?.created_at ? new Date(profileQ.data.created_at).getTime() : null;
-    return created;
+    if (range === "Max") return created;
+    const naiveStart = rangeStartMs(range);
+    if (naiveStart == null) return created;
+    if (created != null && created > naiveStart) return created;
+    return naiveStart;
   }, [range, profileQ.data?.created_at]);
 
   // Historical trades — used to reconstruct past holdings & cash so buying a new
@@ -298,7 +308,7 @@ function Dashboard() {
   const lineColor = up ? "#22c55e" : "#ef4444";
 
   return (
-    <AppShell title="EBK">
+    <AppShell title="YKB">
       {loading ? (
         <SkeletonCard className="h-80 mb-6" />
       ) : (
