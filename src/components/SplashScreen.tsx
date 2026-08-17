@@ -1,13 +1,8 @@
 import { useEffect, useState } from "react";
-import { YkbLogo } from "@/components/YkbLogo";
+import { DotLottieReact } from "@lottiefiles/dotlottie-react";
+import splashAnimUrl from "@/assets/ykb-splash.lottie?url";
 
-/**
- * Brief in-app splash that plays a subtle logo flash before handing off to
- * the app content. Respects `prefers-reduced-motion` by skipping straight to
- * the static logo. Calls `onDone` after the animation (or immediately if
- * reduced motion is enabled).
- */
-export function SplashScreen({ onDone, minDurationMs = 1200 }: { onDone: () => void; minDurationMs?: number }) {
+export function SplashScreen({ onDone, minDurationMs = 1800 }: { onDone: () => void; minDurationMs?: number }) {
   const [reduced, setReduced] = useState(false);
 
   useEffect(() => {
@@ -29,15 +24,14 @@ export function SplashScreen({ onDone, minDurationMs = 1200 }: { onDone: () => v
       }}
     >
       {reduced ? (
-        <YkbLogo className="h-24 w-auto" />
+        <div aria-hidden className="h-56 w-56 rounded-full bg-primary/10" />
       ) : (
-        <div className="relative flex items-center justify-center">
-          <div
-            aria-hidden
-            className="absolute h-56 w-56 rounded-full bg-primary/20 blur-3xl animate-pulse"
-          />
-          <YkbLogo className="relative h-24 w-auto animate-[fade-in_0.6s_ease-out]" />
-        </div>
+        <DotLottieReact
+          src={splashAnimUrl}
+          autoplay
+          loop={false}
+          style={{ width: 280, height: 280 }}
+        />
       )}
     </div>
   );
