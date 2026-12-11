@@ -1,14 +1,10 @@
-// Runs daily at 10 PM PST via pg_cron.
-// Pricing formula (per player, per day):
-//   new_price = old_price
-//              + α * (fair_value - old_price)         // mean reversion toward fundamentals
-//              + β * game_performance_delta           // last game vs season baseline
-//              + γ * rolling_form                     // last 5 games trend
-//              + δ * market_sentiment                 // net buy/sell pressure (trade_volume)
-//              + shock_impact                         // decaying news events from market_shocks
-//              + ε * noise                            // small random walk
-// Clamps: daily change capped at ±8%. Minimum price $1.
-
+// Nightly (pg_cron, 06:20 UTC, after sync-nba-stats).
+//
+//   fair_price = anchor_price * ((rating+10) / (anchor_rating+10))^1.5   <- only game play moves this
+//   price      = fair_price * (1 + offset)                       <- temporary, fades every day
+//
+// offset(today) = offset(yesterday) * DECAY + noise + trading sentiment + new news shocks
+// Because the offset fades and is capped, random noise can never add up into a rank change.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const CORS = {
@@ -16,31 +12,15 @@ const CORS = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret",
 };
 
-const ALPHA = 0.05;   // mean reversion (5%/day pull toward fair value)
-const BETA  = 0.30;   // game performance delta weight
-const GAMMA = 0.15;   // rolling form weight
-const DELTA = 0.05;   // sentiment weight (capped)
-const EPSILON = 0.005; // noise magnitude
-const DAILY_CAP = 0.08;
-
-// Fair value from season stats: weighted composite scaled to a dollar price.
-function computeFairValue(s: any): number {
-  if (!s) return 0;
-  const composite =
-    (Number(s.points_per_game)  || 0) * 2.0 +
-    (Number(s.rebounds_per_game)|| 0) * 1.2 +
-    (Number(s.assists_per_game) || 0) * 1.5 +
-    (Number(s.steals_per_game)  || 0) * 2.0 +
-    (Number(s.blocks_per_game)  || 0) * 2.0 -
-    (Number(s.turnovers_per_game)|| 0) * 1.0 +
-    (Number(s.true_shooting_pct)|| 0) * 40 +
-    (Number(s.usage_rate)       || 0) * 0.8 +
-    (Number(s.win_shares)       || 0) * 3.0 +
-    (Number(s.bpm)              || 0) * 4.0;
-  const role = Number(s.role_multiplier) || 1;
-  const team = Number(s.team_context_multiplier) || 1;
-  return Math.max(1, composite * role * team);
-}
+const CURVE = 1.5;
+const RATING_OFFSET = 10;      // must match sync-nba-stats
+const DEFAULT_RATING = 8;
+const DECAY = 0.85;            // 15% of the offset fades each night
+const NOISE_GAME_DAY = 0.004;  // +/-0.4% wiggle after a game
+const NOISE_IDLE = 0.0015;     // +/-0.15% wiggle on off days
+const SENTIMENT_W = 0.02;      // max +/-2% per night from net buying or selling
+const OFFSET_CAP = 0.25;       // price never strays more than 25% from fair value
+const GAME_RECENT_MS = 36 * 3600 * 1000;
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -56,81 +36,80 @@ Deno.serve(async (req) => {
     return new Response("Forbidden", { status: 403, headers: CORS });
   }
 
-  const [{ data: players }, { data: stats }, { data: shocks }, { data: trades }] = await Promise.all([
-    supabase.from("players").select("id, price, high_52w, low_52w"),
-    supabase.from("player_stats").select("*"),
+  const [{ data: players }, { data: pricingRows }, { data: shocks }, { data: trades }] = await Promise.all([
+    supabase.from("players").select("id, price, high_52w, low_52w").eq("is_active", true),
+    supabase.from("player_pricing").select("*"),
     supabase.from("market_shocks").select("*").eq("applied", false),
     supabase
       .from("transaction_history")
       .select("player_id, type, shares")
       .gte("created_at", new Date(Date.now() - 24 * 3600 * 1000).toISOString()),
   ]);
+  if (!players) return new Response(JSON.stringify({ ok: false }), { status: 500, headers: CORS });
 
-  if (!players) return new Response(JSON.stringify({ ok: false }), { status: 500 });
+  const pricing = new Map<string, any>();
+  for (const r of pricingRows ?? []) pricing.set(r.player_id, r);
 
-  // Index stats by player (latest season only)
-  const statsByPlayer = new Map<string, any>();
-  for (const s of stats ?? []) {
-    const existing = statsByPlayer.get(s.player_id);
-    if (!existing || String(s.season) > String(existing.season)) {
-      statsByPlayer.set(s.player_id, s);
-    }
-  }
-
-  // Aggregate sentiment: net (buys - sells) shares per player in last 24h
   const sentimentByPlayer = new Map<string, number>();
   for (const t of trades ?? []) {
     const signed = t.type === "BUY" ? Number(t.shares) : -Number(t.shares);
     sentimentByPlayer.set(t.player_id, (sentimentByPlayer.get(t.player_id) || 0) + signed);
   }
 
-  // Aggregate shock impact per player
-  const shocksByPlayer = new Map<string, any[]>();
+  const shockByPlayer = new Map<string, { total: number; ids: string[] }>();
   for (const sh of shocks ?? []) {
-    const arr = shocksByPlayer.get(sh.player_id) ?? [];
-    arr.push(sh);
-    shocksByPlayer.set(sh.player_id, arr);
+    const cur = shockByPlayer.get(sh.player_id) ?? { total: 0, ids: [] };
+    cur.total += Number(sh.magnitude);
+    cur.ids.push(sh.id);
+    shockByPlayer.set(sh.player_id, cur);
   }
 
+  const now = Date.now();
   const updates: any[] = [];
+  const pricingToSave: any[] = [];
   const shocksToMark: string[] = [];
 
   for (const p of players) {
     const price = Number(p.price);
-    const s = statsByPlayer.get(p.id);
-    const fair = s?.fair_value ? Number(s.fair_value) : computeFairValue(s);
-    const meanRev = fair > 0 ? ALPHA * ((fair - price) / price) : 0;
 
-    // Placeholder game deltas (will be populated by stats-sync fn once wired)
-    const gameDelta = 0;
-    const rollingForm = 0;
-
-    // Sentiment: tanh-squash so extreme days can't blow up
-    const netShares = sentimentByPlayer.get(p.id) || 0;
-    const sentiment = Math.tanh(netShares / 100) * DELTA;
-
-    // Shocks: instantaneous — full magnitude applied once, no decay.
-    let shockImpact = 0;
-    const applies = shocksByPlayer.get(p.id) ?? [];
-    for (const sh of applies) {
-      shockImpact += Number(sh.magnitude);
-      shocksToMark.push(sh.id);
+    // Players with no pricing row yet start neutral at their current price.
+    let pr = pricing.get(p.id);
+    if (!pr) {
+      pr = {
+        player_id: p.id, rating: DEFAULT_RATING, anchor_rating: DEFAULT_RATING,
+        anchor_price: price, offset_pct: 0, games_counted: 0, last_game_at: null,
+      };
     }
 
-    const noise = (Math.random() - 0.5) * 2 * EPSILON;
+    const fair = Number(pr.anchor_price) * Math.pow((Number(pr.rating) + RATING_OFFSET) / (Number(pr.anchor_rating) + RATING_OFFSET), CURVE);
 
-    // Cap only the "normal" (non-shock) component. Shocks land at full magnitude.
-    let normal = meanRev + BETA * gameDelta + GAMMA * rollingForm + sentiment + noise;
-    if (normal > DAILY_CAP) normal = DAILY_CAP;
-    if (normal < -DAILY_CAP) normal = -DAILY_CAP;
-    let pctChange = normal + shockImpact;
-    // Absolute per-tick safety cap so a runaway stack of shocks can't zero a stock.
-    if (pctChange > 0.35) pctChange = 0.35;
-    if (pctChange < -0.35) pctChange = -0.35;
+    const playedRecently = pr.last_game_at && now - new Date(pr.last_game_at).getTime() < GAME_RECENT_MS;
+    const noiseSize = playedRecently ? NOISE_GAME_DAY : NOISE_IDLE;
+    const noise = (Math.random() - 0.5) * 2 * noiseSize;
 
-    const newPrice = Math.max(1, Math.round(price * (1 + pctChange) * 100) / 100);
+    const net = sentimentByPlayer.get(p.id) || 0;
+    const sentiment = Math.tanh(net / 200) * SENTIMENT_W;
+
+    const shock = shockByPlayer.get(p.id);
+    if (shock) shocksToMark.push(...shock.ids);
+
+    let offset = Number(pr.offset_pct) * DECAY + noise + sentiment + (shock?.total ?? 0);
+    offset = Math.max(-OFFSET_CAP, Math.min(OFFSET_CAP, offset));
+
+    const newPrice = Math.max(1, Math.round(fair * (1 + offset) * 100) / 100);
+
+    pricingToSave.push({
+      player_id: p.id,
+      rating: pr.rating,
+      anchor_rating: pr.anchor_rating,
+      anchor_price: pr.anchor_price,
+      offset_pct: offset,
+      games_counted: pr.games_counted ?? 0,
+      last_game_at: pr.last_game_at ?? null,
+      updated_at: new Date().toISOString(),
+    });
+
     if (newPrice === price) continue;
-
     updates.push({
       id: p.id,
       price: newPrice,
@@ -141,13 +120,19 @@ Deno.serve(async (req) => {
     });
   }
 
-  // Per-row UPDATE — upsert would silently fail on NOT NULL columns like `name`.
-  await Promise.all(
-    updates.map(async (u) => {
-      const { id, ...fields } = u;
-      await supabase.from("players").update(fields).eq("id", id);
-    }),
-  );
+  for (let i = 0; i < pricingToSave.length; i += 500) {
+    await supabase.from("player_pricing").upsert(pricingToSave.slice(i, i + 500), { onConflict: "player_id" });
+  }
+
+  // Per-row UPDATE (upsert would fail on NOT NULL columns like `name`).
+  for (let i = 0; i < updates.length; i += 100) {
+    await Promise.all(
+      updates.slice(i, i + 100).map(async (u) => {
+        const { id, ...fields } = u;
+        await supabase.from("players").update(fields).eq("id", id);
+      }),
+    );
+  }
   await supabase.rpc("recompute_player_order");
 
   const history = updates.map((u) => ({ player_id: u.id, price: u.price }));

@@ -33,3 +33,4 @@ dist-ssr
 
 keystore.properties
 ykb-release-key.jks
+.vercel

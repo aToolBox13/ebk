@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { YkbLogo } from "@/components/YkbLogo";
+import { PasswordInput } from "@/components/PasswordInput";
 import { getAuthRedirectUrl } from "@/lib/authRedirect";
 
 export const Route = createFileRoute("/auth")({
@@ -39,6 +40,8 @@ function AuthPage() {
           },
         });
         if (error) throw error;
+        // Tell the app to show the how-it-works tutorial (new accounts only).
+        try { localStorage.setItem("ebk_show_tutorial", "1"); } catch { /* ignore */ }
         toast.success("Welcome to EBK!");
       } else {
         const { error } = await supabase.auth.signInWithPassword({ email, password });
@@ -108,15 +111,13 @@ function AuthPage() {
           autoComplete="email"
           className="w-full rounded-xl bg-surface border border-border px-4 py-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
         />
-        <input
-          type="password"
+        <PasswordInput
           required
           minLength={6}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           placeholder="Password"
           autoComplete={mode === "signup" ? "new-password" : "current-password"}
-          className="w-full rounded-xl bg-surface border border-border px-4 py-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
         />
 
         <button

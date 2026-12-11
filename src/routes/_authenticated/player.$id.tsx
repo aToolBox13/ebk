@@ -16,7 +16,7 @@ import { SimulationDisclaimer } from "@/components/SimulationDisclaimer";
 import { useDailyOpens } from "@/hooks/use-daily-opens";
 
 export const Route = createFileRoute("/_authenticated/player/$id")({
-  head: () => ({ meta: [{ title: "Player · EBK" }] }),
+  head: () => ({ meta: [{ title: "Player · YKB" }] }),
   component: PlayerPage,
 });
 
@@ -129,7 +129,7 @@ function PlayerPage() {
   const [shares, setShares] = useState<number>(1);
   const [dollarAmount, setDollarAmount] = useState<string>("");
   const [inputMode, setInputMode] = useState<"SHARES" | "DOLLARS">("SHARES");
-  
+  const [thesis, setThesis] = useState("");
   const [busy, setBusy] = useState(false);
   const [edu, setEdu] = useState<{ title: string; body: string } | null>(null);
   const [advanced, setAdvanced] = useState<null | OrderKind>(null);
@@ -152,8 +152,25 @@ function PlayerPage() {
 
   const historyQ = useQuery({
     queryKey: ["history", id, range],
-    queryFn: async () => {
+    queryFn: async (): Promise<{ price: number; recorded_at: string }[]> => {
       const startMs = selectedRangeStartMs(range);
+      if (range === "1Y" || range === "Max") {
+        // Long ranges use the daily table (one closing price per day, finished
+        // days only). The hourly table only keeps 90 days and a single request
+        // is capped at 1000 rows.
+        let dq = (supabase as any)
+          .from("price_history_daily")
+          .select("price, day")
+          .eq("player_id", id)
+          .lt("day", new Date().toISOString().slice(0, 10));
+        if (startMs != null) dq = dq.gte("day", new Date(startMs).toISOString().slice(0, 10));
+        const { data: dRows, error: dErr } = await dq.order("day", { ascending: true }).limit(1000);
+        if (dErr) throw dErr;
+        return (dRows ?? []).map((r: { price: number; day: string }) => ({
+          price: r.price,
+          recorded_at: `${r.day}T23:59:59Z`,
+        }));
+      }
       let query = supabase.from("price_history").select("price, recorded_at").eq("player_id", id);
       if (startMs != null) query = query.gte("recorded_at", new Date(startMs).toISOString());
       const { data, error } = await query.order("recorded_at", { ascending: true });
@@ -170,6 +187,25 @@ function PlayerPage() {
     queryFn: async () => {
       const { data } = await supabase.from("portfolios").select("*").eq("user_id", user!.id).eq("player_id", id).maybeSingle();
       return data;
+    },
+  });
+
+  // Today's trades in this player, so "Today's return" only counts price
+  // moves AFTER you bought (shares bought today start from your buy price,
+  // not from this morning's open).
+  const todayTxQ = useQuery({
+    queryKey: ["holding-tx-today", user?.id, id, new Date().toDateString()],
+    enabled: !!user,
+    refetchInterval: 15_000,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("transaction_history")
+        .select("type, shares, total_cost, created_at")
+        .eq("user_id", user!.id)
+        .eq("player_id", id)
+        .gte("created_at", new Date(startOfLocalDayMs()).toISOString());
+      if (error) throw error;
+      return data ?? [];
     },
   });
 
@@ -304,14 +340,15 @@ function PlayerPage() {
     if (effectiveShares <= 0) { toast.error("Enter an amount"); return; }
     setBusy(true);
     try {
-      if (drawer === "BUY") await executeBuy(player.id, effectiveShares);
-      else await executeSell(player.id, effectiveShares);
+      if (drawer === "BUY") await executeBuy(player.id, effectiveShares, thesis);
+      else await executeSell(player.id, effectiveShares, thesis);
       const shareLabel = effectiveShares === 1 ? "share" : "shares";
       const displayShares = Number.isInteger(effectiveShares) ? effectiveShares.toString() : effectiveShares.toFixed(4);
       toast.success(`${drawer === "BUY" ? "Bought" : "Sold"} ${displayShares} ${shareLabel}`);
       setDrawer(null);
       setShares(1);
       setDollarAmount("");
+      setThesis("");
       qc.invalidateQueries();
     } catch (e) {
       toast.error((e as Error).message);
@@ -503,9 +540,23 @@ function PlayerPage() {
           const costBasisTotal = holding.average_buy_price * holding.shares_owned;
           const totalReturn = marketValue - costBasisTotal;
           const totalReturnPct = costBasisTotal > 0 ? (totalReturn / costBasisTotal) * 100 : 0;
-          const todayOpen = opens.data?.get(player.id) ?? null;
-          const todayReturn = todayOpen != null ? (player.price - todayOpen) * holding.shares_owned : 0;
-          const todayPct = todayOpen && todayOpen > 0 ? ((player.price - todayOpen) / todayOpen) * 100 : 0;
+          // Today's return = value now - value at this morning's open - money
+          // put in today (buys) + money taken out today (sells). Shares bought
+          // today therefore start from the price you paid, so a purchase shows
+          // 0 until the price actually moves.
+          const todayOpen = opens.data?.get(player.id) ?? player.price;
+          let boughtShares = 0, soldShares = 0, boughtCost = 0, soldProceeds = 0;
+          for (const t of todayTxQ.data ?? []) {
+            const sh = Number(t.shares);
+            const amt = Number(t.total_cost);
+            if (t.type === "BUY") { boughtShares += sh; boughtCost += amt; }
+            else { soldShares += sh; soldProceeds += amt; }
+          }
+          const sharesAtOpen = Math.max(0, holding.shares_owned - boughtShares + soldShares);
+          const startValue = sharesAtOpen * todayOpen;
+          const todayReturn = marketValue - startValue - (boughtCost - soldProceeds);
+          const todayBase = startValue + boughtCost;
+          const todayPct = todayBase > 0 ? (todayReturn / todayBase) * 100 : 0;
           const totalPortfolio = (portfolioAllQ.data ?? []).reduce(
             (sum, row: { shares_owned: number; players: { price: number } | null }) =>
               sum + (row.players?.price ?? 0) * row.shares_owned,
@@ -644,6 +695,18 @@ function PlayerPage() {
                 )}
               </>
             )}
+            <label className="block mt-5 text-xs uppercase tracking-wider text-muted-foreground">
+              Thesis <span className="normal-case tracking-normal text-muted-foreground/70">(optional, public · 140 chars)</span>
+            </label>
+            <textarea
+              value={thesis}
+              maxLength={140}
+              onChange={(e) => setThesis(e.target.value)}
+              placeholder={drawer === "BUY" ? "Why is this a buy? e.g. Trade rumor bump, matchup, momentum..." : "Why sell now? e.g. Locking gains, injury risk, ceiling hit..."}
+              rows={2}
+              className="mt-1 w-full rounded-xl bg-surface border border-border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary resize-none"
+            />
+            <div className="text-[10px] text-muted-foreground text-right mt-1">{thesis.length}/140</div>
             {drawer === "BUY" && effectiveShares > 0 && !cashOk && <div className="mt-4 text-sm text-destructive">Insufficient buying power.</div>}
             {drawer === "SELL" && effectiveShares > 0 && (!holding || holding.shares_owned < effectiveShares) && <div className="mt-4 text-sm text-destructive">You don't own enough shares.</div>}
             <button onClick={submit}

@@ -15,7 +15,7 @@ import { useDailyOpens } from "@/hooks/use-daily-opens";
 import { formatCurrency, formatPct } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/dashboard")({
-  head: () => ({ meta: [{ title: "Dashboard · YKB" }] }),
+  head: () => ({ meta: [{ title: "Dashboard · EBK" }] }),
   component: Dashboard,
 });
 
@@ -29,18 +29,40 @@ function startOfLocalDayMs() {
   return start.getTime();
 }
 
-function rangeStartMs(range: "1D" | "1W" | "1M" | "Max") {
+type RangeKey = "1D" | "1W" | "1M" | "1Y" | "Max";
+
+function rangeStartMs(range: RangeKey) {
   if (range === "1D") return startOfLocalDayMs();
   if (range === "1W") return Date.now() - 7 * 24 * 3600 * 1000;
   if (range === "1M") return Date.now() - 30 * 24 * 3600 * 1000;
+  if (range === "1Y") return Date.now() - 365 * 24 * 3600 * 1000;
   return null;
 }
 
-function portfolioRangeLabel(range: "1D" | "1W" | "1M" | "Max") {
+function portfolioRangeLabel(range: RangeKey) {
   if (range === "1W") return "this week";
   if (range === "1M") return "this month";
+  if (range === "1Y") return "this year";
   if (range === "Max") return "all time";
   return "today";
+}
+
+// PostgREST caps every response (1000 rows by default), so long ranges must be
+// fetched page by page or the newest rows silently go missing.
+async function fetchAllPages<T>(
+  build: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>,
+  pageSize = 1000,
+  maxPages = 40,
+): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < maxPages; i++) {
+    const { data, error } = await build(i * pageSize, i * pageSize + pageSize - 1);
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+    out.push(...data);
+    if (data.length < pageSize) break;
+  }
+  return out;
 }
 
 function Dashboard() {
@@ -75,11 +97,14 @@ function Dashboard() {
     },
   });
 
+  // 1D / 1W / 1M read the hourly price_history table (kept 90 days).
+  // 1Y / Max read price_history_daily (one closing price per player per day).
   const RANGES = [
-    { key: "1D", hours: 24 },
-    { key: "1W", hours: 24 * 7 },
-    { key: "1M", hours: 24 * 30 },
-    { key: "Max", hours: null as number | null },
+    { key: "1D" },
+    { key: "1W" },
+    { key: "1M" },
+    { key: "1Y" },
+    { key: "Max" },
   ] as const;
   const [range, setRange] = useState<(typeof RANGES)[number]["key"]>("1D");
 
@@ -103,26 +128,37 @@ function Dashboard() {
   const balance = Number(profileQ.data?.balance ?? 0);
   const netWorth = balance + totalValue;
 
-  // For "Max", anchor to when this account was actually created — not an
-  // unbounded lower limit, which let global price_history (shared across
-  // every user, going back to whenever a player's price tracking began)
-  // leak into a brand-new account's chart, showing history from before the
-  // account even existed.
-  // Clamp EVERY range to the account's actual creation date, not just Max.
-  // Without this, "1W"/"1M" always start at (now - 7/30 days) regardless of
-  // when the account was made — so a brand-new account shows a chart that
-  // starts before the account existed at all, rendering as a long flat
-  // segment (nothing happened yet) followed by a sudden spike once real
-  // activity begins. Clamping the naive range start forward to account
-  // creation (when creation is more recent) fixes this for every range.
+  // Earliest day we have any price data for. Ranges never start before it,
+  // so a long range can't show flat, made-up data from before tracking began.
+  const floorQ = useQuery({
+    queryKey: ["price-history-floor"],
+    staleTime: 60 * 60 * 1000,
+    queryFn: async () => {
+      const { data } = await (supabase as any)
+        .from("price_history_daily")
+        .select("day")
+        .order("day", { ascending: true })
+        .limit(1);
+      const d = data?.[0]?.day as string | undefined;
+      return d ? Date.parse(`${d}T00:00:00Z`) : null;
+    },
+  });
+  const floorMs = floorQ.data ?? null;
+
+  // Every range is clamped forward to (a) when the account was created and
+  // (b) the earliest price data we have.
   const historyStartMs = useMemo(() => {
     const created = profileQ.data?.created_at ? new Date(profileQ.data.created_at).getTime() : null;
-    if (range === "Max") return created;
-    const naiveStart = rangeStartMs(range);
-    if (naiveStart == null) return created;
-    if (created != null && created > naiveStart) return created;
-    return naiveStart;
-  }, [range, profileQ.data?.created_at]);
+    let start: number | null = range === "Max" ? null : rangeStartMs(range);
+    // Longer ranges start no earlier than account creation. 1D is the exception:
+    // it always starts at midnight, so a brand-new account shows a flat line at
+    // its starting cash behind the first trade. Starting at the creation time
+    // left only a few invisible minutes of line before the trade, which looked
+    // like a lone spike.
+    if (range !== "1D" && created != null && (start == null || created > start)) start = created;
+    if (floorMs != null && (start == null || floorMs > start)) start = floorMs;
+    return start;
+  }, [range, profileQ.data?.created_at, floorMs]);
 
   // Historical trades — used to reconstruct past holdings & cash so buying a new
   // stock today doesn't retroactively "give" you those shares at earlier prices.
@@ -131,14 +167,14 @@ function Dashboard() {
     enabled: !!user,
     refetchInterval: 15_000,
     queryFn: async () => {
-      let q = supabase
-        .from("transaction_history")
-        .select("player_id, type, shares, total_cost, created_at")
-        .eq("user_id", user!.id);
-      if (historyStartMs != null) q = q.gte("created_at", new Date(historyStartMs).toISOString());
-      const { data, error } = await q.order("created_at", { ascending: true }).limit(10000);
-      if (error) throw error;
-      return data ?? [];
+      return fetchAllPages<any>((from, to) => {
+        let q = supabase
+          .from("transaction_history")
+          .select("player_id, type, shares, total_cost, created_at")
+          .eq("user_id", user!.id);
+        if (historyStartMs != null) q = q.gte("created_at", new Date(historyStartMs).toISOString());
+        return q.order("created_at", { ascending: true }).range(from, to);
+      });
     },
   });
 
@@ -157,20 +193,41 @@ function Dashboard() {
     return Array.from(ids).sort();
   }, [portfolioQ.data, txQ.data]);
 
+  const fromDaily = range === "1Y" || range === "Max";
+
   const portfolioHistoryQ = useQuery({
-    queryKey: ["portfolio-price-history", user?.id, range, portfolioPlayerIds.join(",")],
+    queryKey: ["portfolio-price-history", user?.id, range, historyStartMs, portfolioPlayerIds.join(",")],
     enabled: !!user && portfolioPlayerIds.length > 0,
-    refetchInterval: 10_000,
+    refetchInterval: 60_000,
     refetchOnWindowFocus: true,
     queryFn: async () => {
-      let q = supabase
-        .from("price_history")
-        .select("player_id, price, recorded_at")
-        .in("player_id", portfolioPlayerIds);
-      if (historyStartMs != null) q = q.gte("recorded_at", new Date(historyStartMs).toISOString());
-      const { data, error } = await q.order("recorded_at", { ascending: true }).limit(50000);
-      if (error) throw error;
-      return data;
+      if (fromDaily) {
+        const startDay = historyStartMs != null ? new Date(historyStartMs).toISOString().slice(0, 10) : null;
+        const rows = await fetchAllPages<{ player_id: string; price: number; day: string }>((from, to) => {
+          let q = (supabase as any)
+            .from("price_history_daily")
+            .select("player_id, price, day")
+            .in("player_id", portfolioPlayerIds);
+          if (startDay) q = q.gte("day", startDay);
+          // Only finished days. Today's row is stamped 23:59:59 UTC, which can be
+          // in the future and holds an older price, and it caused a phantom point
+          // just after a purchase on the 1Y and Max charts.
+          q = q.lt("day", new Date().toISOString().slice(0, 10));
+          return q.order("day", { ascending: true }).order("player_id", { ascending: true }).range(from, to);
+        });
+        return rows.map((r) => ({ player_id: r.player_id, price: r.price, recorded_at: `${r.day}T23:59:59Z` }));
+      }
+      return fetchAllPages<{ player_id: string; price: number; recorded_at: string }>((from, to) => {
+        let q = supabase
+          .from("price_history")
+          .select("player_id, price, recorded_at")
+          .in("player_id", portfolioPlayerIds);
+        if (historyStartMs != null) q = q.gte("recorded_at", new Date(historyStartMs).toISOString());
+        return q
+          .order("recorded_at", { ascending: true })
+          .order("player_id", { ascending: true })
+          .range(from, to);
+      });
     },
   });
 
@@ -254,6 +311,10 @@ function Dashboard() {
       if (ev.kind === "price") {
         prices.set(ev.player_id, ev.price);
       } else {
+        // Hold the pre-trade value flat right up to the moment of the trade,
+        // so the line steps at the trade instead of sloping toward it.
+        const prev = pts[pts.length - 1];
+        if (prev && prev.t < ev.t - 1000) pts.push({ t: ev.t - 1000, v: value() });
         // A trade must be net-neutral on net worth: this must be the EXACT
         // inverse of the rollback step above, which used tx.total (the real
         // dollar amount charged). Using a reconstructed market price here
@@ -284,18 +345,16 @@ function Dashboard() {
 
     for (const h of currentHoldings) prices.set(h.id, h.livePrice);
     const liveT = range === "1D" ? Math.min(now, startOfLocalDayMs() + 24 * 3600 * 1000) : now;
+    // Always finish the line at "now". The old code skipped this when the
+    // value hadn't changed, which left a brand-new account (no trades yet)
+    // with a single point, so no line was drawn at all.
     const last = pts[pts.length - 1];
-    if (!last) {
-      pts.push({ t: liveT, v: netWorth });
-    } else if (Math.abs(last.t - liveT) <= 60_000) {
-      // A point already exists essentially "now" (e.g. from a trade that
-      // just replayed) — correct it in place instead of appending a second,
-      // nearly-simultaneous point. Appending here is what previously drew a
-      // near-vertical cliff between a stale/wrong value and the true one.
+    if (pts.length > 1 && Math.abs(last.t - liveT) <= 60_000) {
       last.v = netWorth;
-    } else if (Math.abs(last.v - netWorth) > 0.01) {
+    } else if (liveT > last.t) {
       pts.push({ t: liveT, v: netWorth });
     }
+    if (pts.length < 2) pts.push({ t: pts[0].t + 60_000, v: netWorth });
     return pts;
   }, [balance, historyStartMs, netWorth, portfolioHistoryQ.data, portfolioQ.data, range, txQ.data]);
 
@@ -308,7 +367,7 @@ function Dashboard() {
   const lineColor = up ? "#22c55e" : "#ef4444";
 
   return (
-    <AppShell title="YKB">
+    <AppShell title="EBK">
       {loading ? (
         <SkeletonCard className="h-80 mb-6" />
       ) : (
@@ -355,8 +414,12 @@ function Dashboard() {
                 <YAxis
                   hide
                   domain={([dataMin, dataMax]: [number, number]) => {
-                    const pad = Math.max((dataMax - dataMin) * 0.08, 1);
-                    return [dataMin - pad, dataMax + pad];
+                    // Never zoom in tighter than 1% of the value, so a flat line
+                    // stays flat and tiny moves don't look like big spikes.
+                    const mid = (dataMin + dataMax) / 2;
+                    const span = Math.max(dataMax - dataMin, Math.abs(mid) * 0.01, 1);
+                    const pad = span * 0.08;
+                    return [mid - span / 2 - pad, mid + span / 2 + pad];
                   }}
                 />
                 <Tooltip

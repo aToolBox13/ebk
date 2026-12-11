@@ -4,6 +4,12 @@ import { RouterProvider } from "@tanstack/react-router";
 
 import { getRouter } from "./router";
 import "./styles.css";
+import { Capacitor } from "@capacitor/core";
+import { Keyboard } from "@capacitor/keyboard";
+
+if (Capacitor.getPlatform() === "ios") {
+  Keyboard.setAccessoryBarVisible({ isVisible: false }).catch(() => {});
+}
 
 const router = getRouter();
 

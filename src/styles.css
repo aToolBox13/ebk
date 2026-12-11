@@ -73,6 +73,13 @@
 }
 
 html { color-scheme: dark; }
+html, body { overflow-x: clip; overflow-y: visible; }
+
+/* Native-app feel */
+html { -webkit-text-size-adjust: 100%; }
+body { overscroll-behavior-y: none; -webkit-tap-highlight-color: transparent; }
+button, a, [role="button"] { -webkit-user-select: none; user-select: none; touch-action: manipulation; }
+input, textarea, select { font-size: 16px; }
 
 @layer base {
   * { border-color: var(--color-border); }
